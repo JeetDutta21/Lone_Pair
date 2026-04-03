@@ -1,1 +1,242 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Audio ASCII Web App</title>
 
+  <style>
+    body {
+      background: black;
+      color: #00ff00;
+      font-family: monospace;
+      text-align: center;
+    }
+
+    h2 {
+      text-shadow: 0 0 10px #00ff00;
+    }
+
+    button, input {
+      background: black;
+      color: #00ff00;
+      border: 1px solid #00ff00;
+      padding: 10px;
+      margin: 10px;
+    }
+
+    button:hover {
+      background: #00ff00;
+      color: black;
+      cursor: pointer;
+    }
+
+    .section {
+      display: none;
+    }
+
+    .active {
+      display: block;
+    }
+
+    canvas {
+      border: 1px solid #00ff00;
+    }
+
+    .nav button {
+      width: 150px;
+    }
+  </style>
+</head>
+
+<body>
+
+<h1>🔐 Audio ASCII Web App</h1>
+
+<div class="nav">
+  <button onclick="showSection('encoder')">Encoder</button>
+  <button onclick="showSection('decoder')">Decoder</button>
+</div>
+
+<!-- ================= ENCODER ================= -->
+<div id="encoder" class="section active">
+
+  <h2>Encoder</h2>
+
+  <input type="text" id="inputText" placeholder="Enter text">
+  <button onclick="encode()">Encode & Play</button>
+  <button onclick="downloadAudio()">Download Audio</button>
+
+  <br><br>
+
+  <canvas id="graph" width="600" height="300"></canvas>
+  <br><br>
+  <canvas id="waveCanvas" width="600" height="200"></canvas>
+
+</div>
+
+<!-- ================= DECODER ================= -->
+<div id="decoder" class="section">
+
+  <h2>Decoder</h2>
+
+  <input type="file" id="audioFile">
+  <button onclick="decodeAudio()">Decode</button>
+
+  <p><b>Decoded Text:</b> <span id="output"></span></p>
+
+</div>
+
+<script>
+
+// ================= NAVIGATION =================
+function showSection(id) {
+  document.querySelectorAll(".section").forEach(sec => sec.classList.remove("active"));
+  document.getElementById(id).classList.add("active");
+}
+
+// ================= ENCODE =================
+function encode() {
+    const text = inputText.value;
+    const ascii = [...text].map(c => c.charCodeAt(0));
+
+    drawGraph(ascii);
+    playSound(ascii);
+}
+
+// ================= GRAPH =================
+function drawGraph(data) {
+    const ctx = graph.getContext("2d");
+    ctx.clearRect(0,0,graph.width,graph.height);
+
+    ctx.strokeStyle = "#00ff00";
+    ctx.beginPath();
+
+    data.forEach((val,i)=>{
+        let x = i*50;
+        let y = graph.height - val;
+        i===0 ? ctx.moveTo(x,y) : ctx.lineTo(x,y);
+    });
+
+    ctx.stroke();
+}
+
+// ================= SOUND =================
+function playSound(data) {
+    const audioCtx = new AudioContext();
+
+    data.forEach((val,i)=>{
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+
+        osc.frequency.value = 300 + val*3;
+
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+
+        let start = audioCtx.currentTime + i*0.4;
+
+        gain.gain.setValueAtTime(0,start);
+        gain.gain.linearRampToValueAtTime(0.3,start+0.02);
+        gain.gain.linearRampToValueAtTime(0,start+0.3);
+
+        osc.start(start);
+        osc.stop(start+0.3);
+    });
+}
+
+// ================= DOWNLOAD =================
+async function downloadAudio() {
+    const text = inputText.value;
+    const data = [...text].map(c => c.charCodeAt(0));
+
+    const audioCtx = new AudioContext();
+    const dest = audioCtx.createMediaStreamDestination();
+
+    const recorder = new MediaRecorder(dest.stream);
+    let chunks = [];
+
+    recorder.ondataavailable = e => chunks.push(e.data);
+
+    recorder.onstop = () => {
+        const blob = new Blob(chunks);
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "encoded.wav";
+        a.click();
+    };
+
+    recorder.start();
+
+    data.forEach((val,i)=>{
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+
+        osc.frequency.value = 300 + val*3;
+
+        osc.connect(gain);
+        gain.connect(dest);
+
+        let start = audioCtx.currentTime + i*0.4;
+
+        gain.gain.setValueAtTime(0,start);
+        gain.gain.linearRampToValueAtTime(0.3,start+0.02);
+        gain.gain.linearRampToValueAtTime(0,start+0.3);
+
+        osc.start(start);
+        osc.stop(start+0.3);
+    });
+
+    setTimeout(()=>recorder.stop(), data.length*400+500);
+}
+
+// ================= DECODE =================
+async function decodeAudio() {
+    const file = audioFile.files[0];
+    if (!file) return alert("Upload audio!");
+
+    const audioCtx = new AudioContext();
+    const buffer = await file.arrayBuffer();
+    const audioData = await audioCtx.decodeAudioData(buffer);
+
+    const raw = audioData.getChannelData(0);
+    const sampleRate = audioData.sampleRate;
+
+    const chunkSize = Math.floor(sampleRate * 0.4);
+
+    let text = "";
+
+    for (let i = 0; i < raw.length; i += chunkSize) {
+        let slice = raw.slice(i, i + chunkSize);
+
+        let bestAscii = 0;
+        let bestScore = 0;
+
+        for (let ascii = 32; ascii <= 126; ascii++) {
+
+            let freq = 300 + ascii * 3;
+
+            let real = 0, imag = 0;
+
+            for (let j = 0; j < slice.length; j++) {
+                let angle = 2 * Math.PI * freq * j / sampleRate;
+                real += slice[j] * Math.cos(angle);
+                imag -= slice[j] * Math.sin(angle);
+            }
+
+            let mag = Math.sqrt(real*real + imag*imag);
+
+            if (mag > bestScore) {
+                bestScore = mag;
+                bestAscii = ascii;
+            }
+        }
+
+        text += String.fromCharCode(bestAscii);
+    }
+
+    output.innerText = text || "Decoding failed";
+}
+
+</script>
+
+</body>
+</html>
